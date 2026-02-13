@@ -29,7 +29,10 @@ public static class SettingsManager
                 var globalSettings = JsonSerializer.Deserialize<AppSettings>(json);
                 if (globalSettings != null) settings = globalSettings;
             }
-            catch { /* Ignore global read errors */ }
+            catch (Exception ex)
+            {
+                Logger.LogError("Failed to read global settings", ex);
+            }
         }
 
         // Step B: Load User Overrides (if they exist)
@@ -41,7 +44,10 @@ public static class SettingsManager
                 var userSettings = JsonSerializer.Deserialize<AppSettings>(json);
                 if (userSettings != null) settings = userSettings;
             }
-            catch { /* Ignore user read errors */ }
+            catch (Exception ex)
+            {
+                Logger.LogError("Failed to read user settings", ex);
+            }
         }
 
         // Step C: Apply Enterprise Policy (Overrides everything)
@@ -70,8 +76,9 @@ public static class SettingsManager
             using var key = Registry.LocalMachine.OpenSubKey(PolicyKeyPath);
             return key != null && key.ValueCount > 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Logger.LogError("Failed to read policy registry key", ex);
             return false;
         }
     }
@@ -97,6 +104,9 @@ public static class SettingsManager
                 }
             }
         }
-        catch { /* Ignore registry permission errors */ }
+        catch (Exception ex)
+        {
+            Logger.LogError("Failed to apply registry policy", ex);
+        }
     }
 }

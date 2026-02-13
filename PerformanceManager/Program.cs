@@ -11,6 +11,7 @@ static class Program
     private static NotifyIcon? _notifyIcon;
     private static DistractionMonitor? _monitor;
     private static Mutex? _mutex;
+    private static bool _ownsMutex;
 
     private static ToolStripMenuItem? _pauseMenu;
 
@@ -25,6 +26,7 @@ static class Program
         bool createdNew;
 
         _mutex = new Mutex(true, appName, out createdNew);
+        _ownsMutex = createdNew;
 
         if (!createdNew)
         {
@@ -69,6 +71,9 @@ static class Program
         contextMenu.Items.Add("Exit", null, (s, e) => ExitApp());
         _notifyIcon.ContextMenuStrip = contextMenu;
 
+        // Ensure cleanup on exit
+        Application.ApplicationExit += (s, e) => Cleanup();
+
         // Start Monitoring
         _monitor = new DistractionMonitor();
         _monitor.Start();
@@ -79,7 +84,7 @@ static class Program
 
     private static void ShowAbout()
     {
-        MessageBox.Show("Performance Manager v1.0.0\n\nStay focused and productive!", "About", MessageBoxButton.OK, MessageBoxImage.Information);
+        MessageBox.Show("Performance Manager v1.0.1\n\nStay focused and productive!", "About", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private static void ShowConfig()
@@ -101,8 +106,54 @@ static class Program
     private static void ExitApp()
     {
         Logger.LogInfo("Application Exiting");
-        _monitor?.Stop();
-        _notifyIcon?.Dispose();
+        Cleanup();
         Application.Exit();
+    }
+
+    private static void Cleanup()
+    {
+        try
+        {
+            _monitor?.Stop();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("Error stopping monitor", ex);
+        }
+        finally
+        {
+            _monitor = null;
+        }
+
+        try
+        {
+            _notifyIcon?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("Error disposing notify icon", ex);
+        }
+        finally
+        {
+            _notifyIcon = null;
+        }
+
+        try
+        {
+            if (_ownsMutex)
+            {
+                _mutex?.ReleaseMutex();
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("Error releasing mutex", ex);
+        }
+        finally
+        {
+            _mutex?.Dispose();
+            _mutex = null;
+            _ownsMutex = false;
+        }
     }
 }

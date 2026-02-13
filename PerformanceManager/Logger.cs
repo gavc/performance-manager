@@ -11,11 +11,11 @@ public static class Logger
     public static bool IsEnabled { get; set; } = false;
 
     public static void LogInfo(string message) => WriteLog("INFO", message);
-    public static void LogError(string message, Exception? ex = null) => WriteLog("ERROR", $"{message} {ex}");
+    public static void LogError(string message, Exception? ex = null) => WriteLog("ERROR", $"{message} {ex}", true);
 
-    private static void WriteLog(string level, string message)
+    private static void WriteLog(string level, string message, bool force = false)
     {
-        if (!IsEnabled) return;
+        if (!IsEnabled && !force) return;
 
         try
         {

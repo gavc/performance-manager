@@ -7,34 +7,42 @@ public class BrowserInspector
     // Cache the last element to improve performance
     private AutomationElement? _lastWindow;
     private AutomationElement? _lastAddressBar;
+    private readonly object _cacheLock = new();
 
     public string GetBrowserUrl(IntPtr windowHandle)
     {
         try
         {
-            // If we are looking at a new window, refresh our cache
-            if (_lastWindow == null || (int)_lastWindow.Current.NativeWindowHandle != (int)windowHandle)
+            lock (_cacheLock)
             {
-                _lastWindow = AutomationElement.FromHandle(windowHandle);
-                _lastAddressBar = FindAddressBar(_lastWindow);
-            }
-
-            if (_lastAddressBar != null)
-            {
-                // Using ValuePattern is the standard way to get text from an edit box
-                if (_lastAddressBar.TryGetCurrentPattern(ValuePattern.Pattern, out object patternObj))
+                // If we are looking at a new window, refresh our cache
+                if (_lastWindow == null || (int)_lastWindow.Current.NativeWindowHandle != (int)windowHandle)
                 {
-                    var valuePattern = (ValuePattern)patternObj;
-                    return valuePattern.Current.Value;
+                    _lastWindow = AutomationElement.FromHandle(windowHandle);
+                    _lastAddressBar = FindAddressBar(_lastWindow);
+                }
+
+                if (_lastAddressBar != null)
+                {
+                    // Using ValuePattern is the standard way to get text from an edit box
+                    if (_lastAddressBar.TryGetCurrentPattern(ValuePattern.Pattern, out object patternObj))
+                    {
+                        var valuePattern = (ValuePattern)patternObj;
+                        return valuePattern.Current.Value;
+                    }
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
             // UI Automation can throw exceptions if elements disappear (e.g. tab closed)
             // Reset cache
-            _lastWindow = null;
-            _lastAddressBar = null;
+            lock (_cacheLock)
+            {
+                _lastWindow = null;
+                _lastAddressBar = null;
+            }
+            Logger.LogError("Failed to read browser URL", ex);
         }
 
         return string.Empty;

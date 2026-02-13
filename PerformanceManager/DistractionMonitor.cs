@@ -10,6 +10,7 @@ public class DistractionMonitor
     private CancellationTokenSource? _cts;
     private Task? _monitorTask;
     private DateTime _pausedUntil = DateTime.MinValue;
+    private readonly object _stateLock = new();
 
     public DistractionMonitor()
     {
@@ -19,29 +20,41 @@ public class DistractionMonitor
 
     public void Pause(TimeSpan duration)
     {
-        _pausedUntil = DateTime.Now.Add(duration);
+        lock (_stateLock)
+        {
+            _pausedUntil = DateTime.Now.Add(duration);
+        }
         Logger.LogInfo($"Monitoring paused until {_pausedUntil}");
     }
 
     public void Resume()
     {
-        _pausedUntil = DateTime.MinValue;
+        lock (_stateLock)
+        {
+            _pausedUntil = DateTime.MinValue;
+        }
         Logger.LogInfo("Monitoring resumed");
     }
 
     public void ReloadSettings()
     {
         var settings = SettingsManager.Load();
-        _timeManager = new TimeManager(
+        var manager = new TimeManager(
             TimeSpan.FromSeconds(settings.TimeLimitSeconds),
             settings.DistractionKeywords
         );
+
+        lock (_stateLock)
+        {
+            _timeManager = manager;
+        }
     }
 
     public void Start()
     {
         if (_monitorTask != null && !_monitorTask.IsCompleted) return;
 
+        _cts?.Dispose();
         _cts = new CancellationTokenSource();
         _monitorTask = Task.Run(() => MonitorLoop(_cts.Token));
     }
@@ -49,7 +62,25 @@ public class DistractionMonitor
     public void Stop()
     {
         _cts?.Cancel();
-        _monitorTask?.Wait();
+
+        try
+        {
+            if (_monitorTask != null)
+            {
+                _monitorTask.Wait(TimeSpan.FromSeconds(2));
+            }
+        }
+        catch (AggregateException ex)
+        {
+            Logger.LogError("Error stopping monitor task", ex.Flatten());
+        }
+        finally
+        {
+            _monitorTask = null;
+        }
+
+        _cts?.Dispose();
+        _cts = null;
     }
 
     private void MonitorLoop(CancellationToken token)
@@ -58,13 +89,24 @@ public class DistractionMonitor
 
         while (!token.IsCancellationRequested)
         {
-            Thread.Sleep(checkInterval);
+            if (token.WaitHandle.WaitOne(checkInterval))
+            {
+                break;
+            }
 
-            if (DateTime.Now < _pausedUntil) continue;
+            DateTime pausedUntilSnapshot;
+            TimeManager? managerSnapshot;
+
+            lock (_stateLock)
+            {
+                pausedUntilSnapshot = _pausedUntil;
+                managerSnapshot = _timeManager;
+            }
+            if (DateTime.Now < pausedUntilSnapshot) continue;
 
             try
             {
-                if (_timeManager == null) continue;
+                if (managerSnapshot == null) continue;
 
                 string activeProcess = WindowHelper.GetActiveProcessName();
                 string activeTitle = WindowHelper.GetActiveWindowTitle();
@@ -74,21 +116,21 @@ public class DistractionMonitor
                 if (activeProcess == "chrome" || activeProcess == "msedge")
                 {
                     // Optimization: Check title first before doing expensive UIA
-                    if (!_timeManager.IsDistraction(activeTitle, ""))
+                    if (!managerSnapshot.IsDistraction(activeTitle, ""))
                     {
                         IntPtr handle = WindowHelper.GetActiveWindowHandle();
                         activeUrl = _browserInspector.GetBrowserUrl(handle);
                     }
                 }
 
-                if (_timeManager.IsDistraction(activeTitle, activeUrl))
+                if (managerSnapshot.IsDistraction(activeTitle, activeUrl))
                 {
-                    _timeManager.AddTime(checkInterval);
+                    managerSnapshot.AddTime(checkInterval);
 
                     // Debug output
-                    Logger.LogInfo($"[DISTRACTION] {activeTitle} | {activeUrl} ({_timeManager.GetStatus()})");
+                    Logger.LogInfo($"[DISTRACTION] {activeTitle} | {activeUrl} ({managerSnapshot.GetStatus()})");
 
-                    if (_timeManager.IsLimitExceeded())
+                    if (managerSnapshot.IsLimitExceeded())
                     {
                         Logger.LogInfo("Limit exceeded. Showing alert.");
                         // Show MessageBox (Blocking)
@@ -101,7 +143,7 @@ public class DistractionMonitor
                             System.Windows.MessageBoxOptions.DefaultDesktopOnly);
 
                         // Reset after OK is clicked
-                        _timeManager.Reset();
+                        managerSnapshot.Reset();
                     }
                 }
             }

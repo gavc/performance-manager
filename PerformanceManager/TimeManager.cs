@@ -5,6 +5,7 @@ public class TimeManager
     private TimeSpan _limit;
     private TimeSpan _cumulativeTime;
     private HashSet<string> _distractionKeywords;
+    private readonly object _lock = new();
 
     public TimeManager(TimeSpan limit, IEnumerable<string> distractionKeywords)
     {
@@ -15,47 +16,65 @@ public class TimeManager
 
     public void UpdateSettings(TimeSpan limit, IEnumerable<string> distractionKeywords)
     {
-        _limit = limit;
-        _distractionKeywords = new HashSet<string>(distractionKeywords, StringComparer.OrdinalIgnoreCase);
+        lock (_lock)
+        {
+            _limit = limit;
+            _distractionKeywords = new HashSet<string>(distractionKeywords, StringComparer.OrdinalIgnoreCase);
+        }
     }
 
     public bool IsDistraction(string title, string url)
     {
-        // Check Title
-        foreach (var keyword in _distractionKeywords)
+        lock (_lock)
         {
-            if (title.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
-        }
-
-        // Check URL
-        if (!string.IsNullOrEmpty(url))
-        {
+            // Check Title
             foreach (var keyword in _distractionKeywords)
             {
-                if (url.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+                if (title.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
             }
-        }
 
-        return false;
+            // Check URL
+            if (!string.IsNullOrEmpty(url))
+            {
+                foreach (var keyword in _distractionKeywords)
+                {
+                    if (url.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+
+            return false;
+        }
     }
 
     public void AddTime(TimeSpan time)
     {
-        _cumulativeTime += time;
+        lock (_lock)
+        {
+            _cumulativeTime += time;
+        }
     }
 
     public bool IsLimitExceeded()
     {
-        return _cumulativeTime >= _limit;
+        lock (_lock)
+        {
+            return _cumulativeTime >= _limit;
+        }
     }
 
     public void Reset()
     {
-        _cumulativeTime = TimeSpan.Zero;
+        lock (_lock)
+        {
+            _cumulativeTime = TimeSpan.Zero;
+        }
     }
 
     public string GetStatus()
     {
-        return $"Distraction Time: {_cumulativeTime:mm\\:ss} / {_limit:mm\\:ss}";
+        lock (_lock)
+        {
+            return $"Distraction Time: {_cumulativeTime:mm\\:ss} / {_limit:mm\\:ss}";
+        }
     }
 }
