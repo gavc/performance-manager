@@ -1,5 +1,6 @@
 using System.Windows;
 using Microsoft.Win32;
+using WpfControl = System.Windows.Controls.Control;
 
 namespace PerformanceManager;
 
@@ -15,37 +16,41 @@ public partial class ConfigWindow : Window
         _settings = SettingsManager.Load();
         LoadUI();
         CheckStartupStatus();
-        
-        // Move check to Loaded event so the window is visible behind the message
-        this.Loaded += (s, e) => CheckEnterpriseLock();
+        ApplyManagedState();
     }
 
-    private void CheckEnterpriseLock()
+    private void ApplyManagedState()
     {
-        if (SettingsManager.IsManaged())
+        bool hasManagedSettings = SettingsManager.HasManagedSettings();
+
+        ApplyManagedState(SldTimeLimit, nameof(AppSettings.TimeLimitSeconds));
+        ApplyManagedState(ChkEnableLogging, nameof(AppSettings.EnableLogging));
+        ApplyManagedState(ChkAllowPause, nameof(AppSettings.AllowPause));
+
+        bool keywordsManaged = SettingsManager.IsManaged(nameof(AppSettings.DistractionKeywords));
+        ApplyManagedState(LstKeywords, keywordsManaged);
+        ApplyManagedState(BtnAdd, keywordsManaged);
+        ApplyManagedState(BtnRemove, keywordsManaged);
+        ApplyManagedState(TxtNewKeyword, keywordsManaged);
+
+        if (hasManagedSettings)
         {
             this.Title += " (Managed by Organization)";
-            
-            // Lock the UI controls
-            SldTimeLimit.IsEnabled = false;
-            ChkEnableLogging.IsEnabled = false;
-            ChkAllowPause.IsEnabled = false;
-            
-            // Lock Distraction Word controls
-            LstKeywords.IsEnabled = false;
-            BtnAdd.IsEnabled = false;
-            BtnRemove.IsEnabled = false;
-            TxtNewKeyword.IsEnabled = false;
-            
-            // Disable Save so they can't even try to write to AppData
-            BtnSave.IsEnabled = false;
-            BtnSave.Content = "Locked";
-            
-            // Inform the user
-            System.Windows.MessageBox.Show("This application is managed by your administrator. Settings cannot be changed.", 
-                            "Enterprise Mode", 
-                            MessageBoxButton.OK, 
-                            MessageBoxImage.Information);
+        }
+    }
+
+    private static void ApplyManagedState(WpfControl control, string settingName)
+    {
+        ApplyManagedState(control, SettingsManager.IsManaged(settingName));
+    }
+
+    private static void ApplyManagedState(WpfControl control, bool isManaged)
+    {
+        control.IsEnabled = !isManaged;
+
+        if (isManaged)
+        {
+            control.ToolTip = "This setting is managed by your organization.";
         }
     }
 
@@ -80,6 +85,8 @@ public partial class ConfigWindow : Window
     {
         LstKeywords.ItemsSource = null;
         LstKeywords.ItemsSource = _settings.DistractionKeywords;
+        SldTimeLimit.Minimum = Math.Min(SldTimeLimit.Minimum, _settings.TimeLimitSeconds);
+        SldTimeLimit.Maximum = Math.Max(SldTimeLimit.Maximum, _settings.TimeLimitSeconds);
         SldTimeLimit.Value = _settings.TimeLimitSeconds;
         ChkEnableLogging.IsChecked = _settings.EnableLogging;
         ChkAllowPause.IsChecked = _settings.AllowPause;

@@ -1,21 +1,25 @@
-using System.Windows; // For MessageBox
-using MessageBox = System.Windows.MessageBox;
-
 namespace PerformanceManager;
 
 public class DistractionMonitor
 {
     private readonly BrowserInspector _browserInspector;
-    private TimeManager? _timeManager;
+    private readonly TimeManager _timeManager;
+    private readonly AlertDispatcher _alertDispatcher;
     private CancellationTokenSource? _cts;
     private Task? _monitorTask;
     private DateTime _pausedUntil = DateTime.MinValue;
     private readonly object _stateLock = new();
 
-    public DistractionMonitor()
+    public DistractionMonitor(AlertDispatcher alertDispatcher)
     {
         _browserInspector = new BrowserInspector();
-        ReloadSettings();
+        _alertDispatcher = alertDispatcher;
+
+        var settings = SettingsManager.Load();
+        _timeManager = new TimeManager(
+            TimeSpan.FromSeconds(settings.TimeLimitSeconds),
+            settings.DistractionKeywords
+        );
     }
 
     public void Pause(TimeSpan duration)
@@ -39,15 +43,10 @@ public class DistractionMonitor
     public void ReloadSettings()
     {
         var settings = SettingsManager.Load();
-        var manager = new TimeManager(
+        _timeManager.UpdateSettings(
             TimeSpan.FromSeconds(settings.TimeLimitSeconds),
             settings.DistractionKeywords
         );
-
-        lock (_stateLock)
-        {
-            _timeManager = manager;
-        }
     }
 
     public void Start()
@@ -61,96 +60,119 @@ public class DistractionMonitor
 
     public void Stop()
     {
-        _cts?.Cancel();
+        var cts = _cts;
+        var monitorTask = _monitorTask;
+
+        _cts = null;
+        _monitorTask = null;
+
+        cts?.Cancel();
 
         try
         {
-            if (_monitorTask != null)
+            if (monitorTask != null)
             {
-                _monitorTask.Wait(TimeSpan.FromSeconds(2));
+                monitorTask.Wait(TimeSpan.FromSeconds(2));
             }
         }
         catch (AggregateException ex)
         {
             Logger.LogError("Error stopping monitor task", ex.Flatten());
         }
-        finally
-        {
-            _monitorTask = null;
-        }
 
-        _cts?.Dispose();
-        _cts = null;
+        cts?.Dispose();
     }
 
     private void MonitorLoop(CancellationToken token)
     {
         var checkInterval = TimeSpan.FromSeconds(1);
 
-        while (!token.IsCancellationRequested)
+        while (!WaitForNextCheck(token, checkInterval))
         {
-            if (token.WaitHandle.WaitOne(checkInterval))
-            {
-                break;
-            }
-
-            DateTime pausedUntilSnapshot;
-            TimeManager? managerSnapshot;
-
-            lock (_stateLock)
-            {
-                pausedUntilSnapshot = _pausedUntil;
-                managerSnapshot = _timeManager;
-            }
-            if (DateTime.Now < pausedUntilSnapshot) continue;
+            if (IsPaused()) continue;
 
             try
             {
-                if (managerSnapshot == null) continue;
-
-                string activeProcess = WindowHelper.GetActiveProcessName();
-                string activeTitle = WindowHelper.GetActiveWindowTitle();
-                string activeUrl = string.Empty;
-
-                // Only check URL if it's a browser
-                if (activeProcess == "chrome" || activeProcess == "msedge")
-                {
-                    // Optimization: Check title first before doing expensive UIA
-                    if (!managerSnapshot.IsDistraction(activeTitle, ""))
-                    {
-                        IntPtr handle = WindowHelper.GetActiveWindowHandle();
-                        activeUrl = _browserInspector.GetBrowserUrl(handle);
-                    }
-                }
-
-                if (managerSnapshot.IsDistraction(activeTitle, activeUrl))
-                {
-                    managerSnapshot.AddTime(checkInterval);
-
-                    // Debug output
-                    Logger.LogInfo($"[DISTRACTION] {activeTitle} | {activeUrl} ({managerSnapshot.GetStatus()})");
-
-                    if (managerSnapshot.IsLimitExceeded())
-                    {
-                        Logger.LogInfo("Limit exceeded. Showing alert.");
-                        // Show MessageBox (Blocking)
-                        MessageBox.Show(
-                            "You have been on a distraction site for too long.\n\nPlease return to work.",
-                            "Performance Manager",
-                            MessageBoxButton.OK,
-                            MessageBoxImage.Warning,
-                            MessageBoxResult.OK,
-                            System.Windows.MessageBoxOptions.DefaultDesktopOnly);
-
-                        // Reset after OK is clicked
-                        managerSnapshot.Reset();
-                    }
-                }
+                ProcessActiveWindow(checkInterval);
             }
             catch (Exception ex)
             {
                 Logger.LogError("Error in monitoring loop", ex);
             }
         }
+    }
+
+    private static bool WaitForNextCheck(CancellationToken token, TimeSpan checkInterval)
+    {
+        return token.WaitHandle.WaitOne(checkInterval);
+    }
+
+    private bool IsPaused()
+    {
+        DateTime pausedUntilSnapshot;
+
+        lock (_stateLock)
+        {
+            pausedUntilSnapshot = _pausedUntil;
+        }
+
+        return DateTime.Now < pausedUntilSnapshot;
+    }
+
+    private void ProcessActiveWindow(TimeSpan checkInterval)
+    {
+        var activeWindow = CaptureActiveWindow();
+        string activeUrl = GetActiveUrl(activeWindow.Handle, activeWindow.ProcessName, activeWindow.Title);
+
+        if (!_timeManager.IsDistraction(activeWindow.Title, activeUrl))
+        {
+            return;
+        }
+
+        if (_alertDispatcher.IsAlertVisible)
+        {
+            return;
+        }
+
+        _timeManager.AddTime(checkInterval);
+        Logger.LogInfo($"[DISTRACTION] {activeWindow.Title} | {activeUrl} ({_timeManager.GetStatus()})");
+
+        if (_timeManager.IsLimitExceeded() && _alertDispatcher.TryShowLimitExceededAlert(OnAlertDismissed))
+        {
+            Logger.LogInfo("Limit exceeded. Showing alert.");
+        }
+    }
+
+    private static (IntPtr Handle, string ProcessName, string Title) CaptureActiveWindow()
+    {
+        IntPtr handle = WindowHelper.GetActiveWindowHandle();
+        string processName = WindowHelper.GetActiveProcessName(handle);
+        string title = WindowHelper.GetActiveWindowTitle(handle);
+        return (handle, processName, title);
+    }
+
+    private string GetActiveUrl(IntPtr handle, string activeProcess, string activeTitle)
+    {
+        if (!IsSupportedBrowser(activeProcess))
+        {
+            return string.Empty;
+        }
+
+        if (_timeManager.IsDistraction(activeTitle, string.Empty))
+        {
+            return string.Empty;
+        }
+
+        return _browserInspector.GetBrowserUrl(handle);
+    }
+
+    private static bool IsSupportedBrowser(string activeProcess)
+    {
+        return activeProcess == "chrome" || activeProcess == "msedge";
+    }
+
+    private void OnAlertDismissed()
+    {
+        _timeManager.Reset();
     }
 }

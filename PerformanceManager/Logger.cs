@@ -23,10 +23,12 @@ public static class Logger
             {
                 Directory.CreateDirectory(LogFolder);
                 
-                // Simple rotation: if > 5MB, delete
+                // Simple rotation: if > 5MB, rotate to .bak
                 var fileInfo = new FileInfo(LogFile);
                 if (fileInfo.Exists && fileInfo.Length > 5 * 1024 * 1024)
                 {
+                    var backupPath = LogFile + ".bak";
+                    File.Copy(LogFile, backupPath, overwrite: true);
                     fileInfo.Delete();
                 }
 

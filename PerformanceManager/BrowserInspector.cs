@@ -11,6 +11,11 @@ public class BrowserInspector
 
     public string GetBrowserUrl(IntPtr windowHandle)
     {
+        if (windowHandle == IntPtr.Zero)
+        {
+            return string.Empty;
+        }
+
         try
         {
             lock (_cacheLock)
@@ -50,31 +55,35 @@ public class BrowserInspector
 
     private AutomationElement? FindAddressBar(AutomationElement window)
     {
-        // Strategy: Look for an "Edit" control. 
-        // Chrome/Edge usually name it "Address and search bar"
-        
-        var condition = new AndCondition(
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
-            new PropertyCondition(AutomationElement.NameProperty, "Address and search bar")
-        );
+        var editCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
+        var allEdits = window.FindAll(TreeScope.Descendants, editCondition);
 
-        // Try to find it directly first (faster)
-        var element = window.FindFirst(TreeScope.Descendants, condition);
-        
-        if (element == null)
+        foreach (AutomationElement edit in allEdits)
         {
-            // Fallback: Just look for the first Edit control that contains "http" or is editable
-            // This is a broader search if the specific name fails
-            var editCondition = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
-            var allEdits = window.FindAll(TreeScope.Descendants, editCondition);
-            
-            foreach (AutomationElement edit in allEdits)
+            if (IsLikelyAddressBar(edit))
             {
-                // You could add more logic here to verify if it's the address bar
-                return edit; 
+                return edit;
             }
         }
 
-        return element;
+        return null;
+    }
+
+    private static bool IsLikelyAddressBar(AutomationElement element)
+    {
+        string name = element.Current.Name;
+
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        if (!name.Contains("address", StringComparison.OrdinalIgnoreCase)
+            && !name.Contains("url", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return element.TryGetCurrentPattern(ValuePattern.Pattern, out _);
     }
 }

@@ -19,22 +19,20 @@ public static class WindowHelper
         return GetForegroundWindow();
     }
 
-    public static string GetActiveWindowTitle()
+    public static string GetActiveWindowTitle(IntPtr handle)
     {
         const int nChars = 256;
-        StringBuilder Buff = new StringBuilder(nChars);
-        IntPtr handle = GetForegroundWindow();
+        StringBuilder buff = new StringBuilder(nChars);
 
-        if (GetWindowText(handle, Buff, nChars) > 0)
+        if (GetWindowText(handle, buff, nChars) > 0)
         {
-            return Buff.ToString();
+            return buff.ToString();
         }
         return string.Empty;
     }
 
-    public static string GetActiveProcessName()
+    public static string GetActiveProcessName(IntPtr handle)
     {
-        IntPtr handle = GetForegroundWindow();
         GetWindowThreadProcessId(handle, out uint processId);
         try
         {

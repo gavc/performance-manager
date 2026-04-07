@@ -1,4 +1,6 @@
 ﻿using PerformanceManager;
+using System.Drawing;
+using System.IO;
 using System.Windows; // For WPF MessageBox
 using System.Windows.Forms; // For NotifyIcon
 using Application = System.Windows.Forms.Application; 
@@ -12,6 +14,7 @@ static class Program
     private static DistractionMonitor? _monitor;
     private static Mutex? _mutex;
     private static bool _ownsMutex;
+    private static int _cleanupStarted;
 
     private static ToolStripMenuItem? _pauseMenu;
 
@@ -44,9 +47,10 @@ static class Program
         Logger.LogInfo("Application Started");
 
         // Setup System Tray Icon
+        var trayIcon = LoadTrayIcon();
         _notifyIcon = new NotifyIcon
         {
-            Icon = new System.Drawing.Icon("search.ico"),
+            Icon = trayIcon,
             Text = "Performance Manager",
             Visible = true
         };
@@ -75,7 +79,7 @@ static class Program
         Application.ApplicationExit += (s, e) => Cleanup();
 
         // Start Monitoring
-        _monitor = new DistractionMonitor();
+        _monitor = new DistractionMonitor(new AlertDispatcher());
         _monitor.Start();
 
         // Run the Windows Message Loop
@@ -84,7 +88,8 @@ static class Program
 
     private static void ShowAbout()
     {
-        MessageBox.Show("Performance Manager v1.0.1\n\nStay focused and productive!", "About", MessageBoxButton.OK, MessageBoxImage.Information);
+        string version = typeof(Program).Assembly.GetName().Version?.ToString(3) ?? "1.0.2";
+        MessageBox.Show($"Performance Manager v{version}\n\nStay focused and productive!", "About", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private static void ShowConfig()
@@ -110,8 +115,36 @@ static class Program
         Application.Exit();
     }
 
+    private static Icon LoadTrayIcon()
+    {
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "search.ico");
+
+        if (File.Exists(iconPath))
+        {
+            try
+            {
+                return new Icon(iconPath);
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Failed to load tray icon", ex);
+            }
+        }
+        else
+        {
+            Logger.LogInfo($"Tray icon not found at {iconPath}. Using fallback icon.");
+        }
+
+        return (Icon)SystemIcons.Application.Clone();
+    }
+
     private static void Cleanup()
     {
+        if (Interlocked.Exchange(ref _cleanupStarted, 1) == 1)
+        {
+            return;
+        }
+
         try
         {
             _monitor?.Stop();
@@ -127,6 +160,10 @@ static class Program
 
         try
         {
+            if (_notifyIcon != null)
+            {
+                _notifyIcon.Visible = false;
+            }
             _notifyIcon?.Dispose();
         }
         catch (Exception ex)
